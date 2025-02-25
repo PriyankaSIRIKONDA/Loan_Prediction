@@ -1,0 +1,11 @@
+Unnamed: 0,Loan_ID,Gender,Married,Dependents,Education,Self_Employed,ApplicantIncome,CoapplicantIncome,LoanAmount,Loan_Amount_Term,Property_Area,Loan_Status
+17310,LP424769,Male,N,0,Graduate,N,4184,0,0,276,Semiurban,Y
+17311,LP420999,Female,N,1,Not Graduate,N,2609,1922,0,432,Urban,N
+17312,LP802513,Male,N,1,Graduate,N,5048,4687,0,324,Urban,Y
+17313,LP683247,Male,N,0,Graduate,N,4678,4323,0,312,Semiurban,Y
+17314,LP911159,Male,N,0,Graduate,N,3929,879,0,396,Rural,Y
+17315,LP199627,Male,N,0,Graduate,N,3424,4194,0,480,Urban,Y
+17316,LP283292,Male,N,0,Graduate,N,3733,2891,0,300,Semiurban,Y
+17317,ABC-XYZ,Male,N,3+,Graduate,N,2228,211,0,396,Semiurban,Y
+17318,LP296822,Female,N,2,Graduate,N,5133,0,0,384,Urban,Y
+17319,LP551285,Male,N,1,,N,4984,5270,0,384,Rural,Y

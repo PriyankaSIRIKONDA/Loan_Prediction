@@ -1,0 +1,3 @@
+Unnamed: 0,Loan_ID,Gender,Married,Dependents,Education,Self_Employed,ApplicantIncome,CoapplicantIncome,LoanAmount,Loan_Amount_Term,Property_Area,Loan_Status
+3810,,Female,N,2,Not Graduate,N,2041,0,0,408,Rural,N
+3815,LP255923,Male,N,0,Graduate,N,2860,186,-53587,360,Rural,N

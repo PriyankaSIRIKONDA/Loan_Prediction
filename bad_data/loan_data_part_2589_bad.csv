@@ -1,0 +1,2 @@
+Unnamed: 0,Loan_ID,Gender,Married,Dependents,Education,Self_Employed,ApplicantIncome,CoapplicantIncome,LoanAmount,Loan_Amount_Term,Property_Area,Loan_Status
+25884,LP514731,Male,N,1,Not Graduate,N,unknown,0,-17485,480,Urban,N
