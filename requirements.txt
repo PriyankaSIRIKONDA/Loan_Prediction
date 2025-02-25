@@ -1,0 +1,8 @@
+apache-airflow==2.8.2 --constraint https://raw.githubusercontent.com/apache/airflow/constraints-2.8.2/constraints-3.10.txt
+pandas==2.2.1
+great-expectations==0.18.7
+#numpy==1.26.3
+#python-dateutil==2.8.2
+#pytz==2024.1
+#ruamel.yaml<0.17.18,>=0.16
+#sqlalchemy==1.4.51 
