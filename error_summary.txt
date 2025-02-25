@@ -1,0 +1,21 @@
+Summary of Introduced Errors:
+
+Total dataset size: 80000 entries
+
+Selected error types:
+- invalid_loan_term
+- invalid_dependents
+- missing_values
+- drop_column
+- negative_values
+- wrong_loan_id
+- string_in_numeric
+
+Error counts and percentages:
+Invalid_Loan_Term: 320
+Invalid_Dependents: 880
+Missing_Education: 640
+Dropped_Column: 1
+Negative_LoanAmount: 240
+Wrong_Loan_ID: 1360
+String_in_ApplicantIncome: 960
