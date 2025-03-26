@@ -169,3 +169,8 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+loan_data_with_errors.csv
+raw_data/
+reports/
+good_data/
+bad_data/
