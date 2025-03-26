@@ -15,6 +15,14 @@ uvicorn==0.24.0
 pydantic==2.5.3
 requests==2.31.0
 
+# UI
+streamlit==1.31.0
+plotly==5.18.0
+
+# Visualization
+matplotlib==3.8.2
+seaborn==0.13.2
+
 # Airflow - install separately with:
 # pip install apache-airflow==2.8.2 --constraint https://raw.githubusercontent.com/apache/airflow/constraints-2.8.2/constraints-3.10.txt
 
