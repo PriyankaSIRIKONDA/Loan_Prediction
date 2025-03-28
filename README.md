@@ -3,7 +3,6 @@
 This project implements a loan prediction machine learning application with the following components:
 - Data ingestion pipeline (Airflow DAG)
 - Prediction pipeline (Airflow DAG)
-- Data quality validation (Great Expectations)
 - Model API (FastAPI)
 - User Interface (Streamlit)
 - PostgreSQL database for data storage
@@ -54,14 +53,9 @@ python -m database.database
 
 ## Data Preparation
 
-1. Introduce errors to the test dataset:
+1. Split the dataset into smaller files for ingestion:
 ```bash
-python dataset_prep/dataset_errors.py --input_file ./loan_data_test.csv --output_file ./loan_data_with_errors.csv
-```
-
-2. Split the dataset into smaller files for ingestion:
-```bash
-python dataset_prep/split_dataset.py --input_file ./loan_data_with_errors.csv --output_dir ./raw_data --entries_per_file 10
+python dataset_prep/split_dataset.py --input_file ./loan_data_test.csv --output_dir ./raw_data --entries_per_file 10
 ```
 
 ## Running the Application
@@ -77,7 +71,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 Access the API documentation at http://localhost:8000/docs
 
 
-### 2. Run Airflow *WIP*
+### 2. Run Airflow
 
 In a new terminal:
 ```bash
@@ -108,13 +102,28 @@ airflow scheduler
 
 Access Airflow UI at http://localhost:8080
 
+The two main DAGs are:
+- `loan_data_ingestion`: Reads, validates, and processes data files
+- `loan_prediction`: Makes predictions on good data using the API
+
+### 3. Start the Streamlit UI
+
+```bash
+conda activate dsp_project
+# Start the Streamlit application
+cd ui
+streamlit run app.py
+```
+
+Access the Streamlit UI at http://localhost:8501
+
 ## Components
 
 ### Data Ingestion DAG
 
 This DAG runs every minute and performs:
 1. Reading a random file from the raw_data folder
-2. Validating data quality using Great Expectations
+2. Validating data quality
 3. Saving statistics about the data to the database
 4. Generating reports and alerts for data with issues
 5. Splitting and saving data based on quality (good_data or bad_data folders)
@@ -133,11 +142,32 @@ The API provides the following endpoints:
 - `GET /past-predictions`: Get past predictions with filtering options
 - `POST /save-data-quality`: Save data quality issues to the database
 
-### Streamlit UI *WIP*
+### Streamlit UI
 
-The UI provides two main pages:
-1. **Make Prediction**: For making single and batch predictions
-2. **Past Predictions**: For viewing past predictions with filtering options
+The UI provides the following features:
+
+1. **Make Prediction Page**:
+   - A form to input loan application details for single prediction
+   - An upload section for CSV files to make batch predictions
+   - Displays prediction results with probability scores
+   - Visualizes key features that influenced the prediction
+
+2. **Past Predictions Page**:
+   - Date range selector to filter predictions by time period
+   - Source selector to filter by prediction source (webapp, scheduled, or all)
+   - Interactive table of past predictions with sorting and filtering
+   - Detailed view of prediction features when clicking on a specific prediction
+
+3. **Data Quality Dashboard** WIP:
+   - Overview of data quality metrics across ingested files
+   - Visualization of common data quality issues
+   - Trend analysis of data quality over time
+
+To use the UI:
+1. Ensure the API is running (http://localhost:8000)
+2. Start the UI with `streamlit run app.py`
+3. Navigate between pages using the sidebar
+4. For batch predictions, ensure your CSV has the required columns (matching the single prediction form fields)
 
 ## Directory Structure
 
