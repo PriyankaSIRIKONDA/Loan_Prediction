@@ -29,3 +29,6 @@ seaborn==0.13.2
 # Extras
 python-dateutil==2.8.2
 pytz==2024.1 
+
+# Great Expectations
+great_expectations==1.4.3
