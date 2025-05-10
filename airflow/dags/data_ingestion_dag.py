@@ -9,6 +9,8 @@ from airflow.exceptions import AirflowSkipException
 import sys
 import random
 import great_expectations as gx
+import requests
+from airflow.models import Variable
 
 # Add parent directory to python path for imports
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
@@ -40,6 +42,14 @@ def get_db_session():
         return db
     finally:
         db.close()
+
+# Get Teams webhook URL from Airflow Variables
+def get_teams_webhook_url():
+    try:
+        return Variable.get("teams_webhook_url")
+    except Exception as e:
+        logger.error(f"Failed to get Teams webhook URL from Airflow Variables: {str(e)}")
+        return None
 
 @dag(
     dag_id='loan_data_ingestion',
@@ -479,7 +489,7 @@ def loan_data_ingestion():
 
     @task
     def send_alerts(validation_info: dict):
-        """Generate report and alert"""
+        """Generate report and alert and send to Microsoft Teams"""
         try:
             if validation_info['statistics']['invalid_rows'] > 0:
                 # Create a report with simpler structure
@@ -515,13 +525,71 @@ def loan_data_ingestion():
                 except Exception as e:
                     logger.error(f"Error saving report to {report_path}: {str(e)}")
                 
-                # In a real scenario, we'd send alert via Teams or other channels
-                # For now, we'll just log the alert
+                # Send alert to Microsoft Teams
                 criticality = validation_info['statistics']['criticality']
                 error_rate = validation_info['statistics']['error_rate']
-                logger.warning(f"ALERT: {criticality} data quality issues detected in {validation_info['file_name']}")
-                logger.warning(f"Error rate: {error_rate:.2%}, Report: {report_path}")
+                file_name = validation_info['file_name']
                 
+                # Get webhook URL from Airflow Variables
+                teams_webhook_url = get_teams_webhook_url()
+                
+                if teams_webhook_url:
+                    try:
+                        # Create Teams message card
+                        teams_message = {
+                            "@type": "MessageCard",
+                            "@context": "http://schema.org/extensions",
+                            "themeColor": "0076D7",
+                            "summary": f"Data Quality Alert: {criticality} issues in {file_name}",
+                            "sections": [{
+                                "activityTitle": f"🚨 Data Quality Alert: {criticality} issues detected",
+                                "activitySubtitle": f"File: {file_name} | Error Rate: {error_rate:.2%}",
+                                "facts": [
+                                    {"name": "Total Rows", "value": validation_info['statistics']['total_rows']},
+                                    {"name": "Valid Rows", "value": validation_info['statistics']['valid_rows']},
+                                    {"name": "Invalid Rows", "value": validation_info['statistics']['invalid_rows']},
+                                    {"name": "Criticality", "value": criticality},
+                                    {"name": "Timestamp", "value": datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+                                ],
+                                "markdown": True
+                            }]
+                        }
+                        
+                        # Add problem fields section if there are issues
+                        problem_fields = []
+                        for column, result in validation_info['validation_results'].items():
+                            if result['invalid_count'] > 0:
+                                problem_fields.append({
+                                    "name": column, 
+                                    "value": f"Invalid: {result['invalid_count']} | Valid Rate: {result['valid_rate']:.2%}"
+                                })
+                        
+                        if problem_fields:
+                            teams_message["sections"].append({
+                                "title": "Problem Fields",
+                                "facts": problem_fields[:10],  # Limit to top 10 issues
+                                "markdown": True
+                            })
+                        
+                        # Post to Teams
+                        response = requests.post(
+                            teams_webhook_url,
+                            json=teams_message,
+                            headers={"Content-Type": "application/json"}
+                        )
+                        
+                        if response.status_code == 200:
+                            logger.info(f"Successfully sent Teams alert for {file_name}")
+                        else:
+                            logger.error(f"Failed to send Teams alert. Status code: {response.status_code}, Response: {response.text}")
+                    
+                    except Exception as e:
+                        logger.error(f"Error sending Teams alert: {str(e)}")
+                else:
+                    logger.warning("Teams webhook URL not configured. Skipping Teams alert.")
+                    logger.warning(f"ALERT: {criticality} data quality issues detected in {file_name}")
+                    logger.warning(f"Error rate: {error_rate:.2%}, Report: {report_path}")
+            
             return validation_info
         except Exception as e:
             logger.error(f"Error in send_alerts: {str(e)}")
