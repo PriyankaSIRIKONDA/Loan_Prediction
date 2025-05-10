@@ -8,6 +8,9 @@ from airflow.utils.dates import days_ago
 from airflow.exceptions import AirflowSkipException
 import sys
 import random
+import great_expectations as gx
+import requests
+from airflow.models import Variable
 
 # Add parent directory to python path for imports
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
@@ -39,6 +42,14 @@ def get_db_session():
         return db
     finally:
         db.close()
+
+# Get Teams webhook URL from Airflow Variables
+def get_teams_webhook_url():
+    try:
+        return Variable.get("teams_webhook_url")
+    except Exception as e:
+        logger.error(f"Failed to get Teams webhook URL from Airflow Variables: {str(e)}")
+        return None
 
 @dag(
     dag_id='loan_data_ingestion',
@@ -96,90 +107,238 @@ def loan_data_ingestion():
 
     @task
     def validate_data(file_info: dict) -> dict:
-        """Validate data quality"""
+        """Validate data quality using Great Expectations"""
         try:
             df = pd.DataFrame.from_dict(file_info['data'])
             
-            # First check for string values in numeric fields before conversion
-            numeric_fields = ['ApplicantIncome', 'CoapplicantIncome', 'LoanAmount', 'Loan_Amount_Term', 'Credit_History']
-            string_in_numeric_fields = pd.Series(False, index=df.index)
+            # Set up Great Expectations context
+            context = gx.get_context()
             
-            # Check each numeric field for non-numeric values
-            for field in numeric_fields:
-                if field in df.columns:
-                    # Check which values can't be converted to float
-                    is_numeric = pd.to_numeric(df[field], errors='coerce').notna()
-                    if not is_numeric.all():
-                        string_in_numeric_fields |= ~is_numeric
-                        logger.warning(f"Found non-numeric values in {field}: {df.loc[~is_numeric, field].unique()}")
-            
-            # Convert numeric columns and handle missing values
+            # Create a pandas Data Source
             try:
-                # Convert to numeric but don't mark as NaN
-                df['ApplicantIncome'] = pd.to_numeric(df['ApplicantIncome'], errors='coerce')
-                df['LoanAmount'] = pd.to_numeric(df['LoanAmount'], errors='coerce')
-                df['Credit_History'] = pd.to_numeric(df['Credit_History'], errors='coerce')
-                
-                # Fill missing values with reasonable defaults
-                df['ApplicantIncome'] = df['ApplicantIncome'].fillna(0)
-                df['LoanAmount'] = df['LoanAmount'].fillna(0)
-                df['Gender'] = df['Gender'].fillna('Male')  # Most common value
-                df['Married'] = df['Married'].fillna('Y')  # Most common value
-                df['Education'] = df['Education'].fillna('Graduate')  # Most common value
-                df['Property_Area'] = df['Property_Area'].fillna('Urban')  # Most common value
-            except Exception as e:
-                logger.warning(f"Error preprocessing columns: {str(e)}")
+                data_source = context.data_sources.add_pandas(name="loan_data_source")
+            except ValueError:
+                data_source = context.datasources["loan_data_source"]
             
-            # Less strict validation rules - focus on critical fields
-            validation_rules = {
-                'Loan_ID': lambda x: x.notna(),  # Loan ID must exist
-                'ApplicantIncome': lambda x: (x >= 0) & x.notna(),  # Income should be non-negative and not null
-                'LoanAmount': lambda x: (x >= 0) & x.notna(),  # Loan amount should be non-negative and not null
-                # Allow common values and handle nulls more gracefully
-                'Gender': lambda x: x.isin(['Male', 'Female', 'M', 'F']) | x.isna(),
-                'Married': lambda x: x.isin(['Y', 'N', 'Yes', 'No']) | x.isna(),
-                'Education': lambda x: x.isin(['Graduate', 'Not Graduate']) | x.isna(),
-                'Property_Area': lambda x: x.isin(['Urban', 'Semiurban', 'Rural']) | x.isna()
-            }
+            # Create a Data Asset 
+            data_asset = data_source.add_dataframe_asset(name="loan_dataframe_asset")
             
-            # Flag for critical errors that should fail the row
-            critical_errors = ['Loan_ID']
-            numeric_fields = ['ApplicantIncome', 'LoanAmount', 'Credit_History']
+            # Create a Batch Definition
+            batch_definition = data_asset.add_batch_definition_whole_dataframe("loan_batch_definition")
             
-            # Create initial mask - all rows are valid by default
+            # Get a batch for validation
+            batch = batch_definition.get_batch(batch_parameters={"dataframe": df})
+            
+            # Define expectations using the batch directly
+            validation_results = {}
             valid_rows_mask = pd.Series(True, index=df.index)
             
-            # Mark rows with string values in numeric fields as invalid
-            valid_rows_mask &= ~string_in_numeric_fields
+            # Loan_ID must exist
+            loan_id_result = batch.validate(
+                gx.expectations.ExpectColumnValuesToNotBeNull(column="Loan_ID")
+            )
+            # Update valid_rows_mask based on this validation
+            if not loan_id_result.success and 'unexpected_index_list' in loan_id_result.result:
+                for idx in loan_id_result.result['unexpected_index_list']:
+                    valid_rows_mask.iloc[idx] = False
             
-            validation_results = {}
-            validation_results['string_in_numeric'] = {
-                'invalid_count': sum(string_in_numeric_fields),
-                'valid_rate': float((~string_in_numeric_fields).mean()),
-                'error': 'String values found in numeric fields'
+            # Calculate valid_rate from result details (not using success_percent)
+            unexpected_count = len(loan_id_result.result.get('unexpected_index_list', []))
+            total_count = loan_id_result.result.get('element_count', len(df))
+            valid_rate = (total_count - unexpected_count) / total_count if total_count > 0 else 0
+            
+            validation_results['Loan_ID'] = {
+                'invalid_count': unexpected_count,
+                'valid_rate': valid_rate,
+                'error': str(loan_id_result.exception_info) if not loan_id_result.success else None
             }
             
-            for column, rule in validation_rules.items():
-                if column not in df.columns:
-                    logger.error(f"Required column missing: {column}")
-                    validation_results[column] = {
-                        'invalid_count': len(df),
-                        'valid_rate': 0.0,
-                        'error': 'Column missing'
-                    }
-                    # Only mark all rows invalid if it's a critical column
-                    if column in critical_errors:
-                        valid_rows_mask &= False
-                else:
-                    column_mask = rule(df[column])
-                    # Only update valid_rows_mask for critical columns or numeric fields
-                    if column in critical_errors or column in numeric_fields:
-                        valid_rows_mask &= column_mask
+            # ApplicantIncome should be non-negative and not null
+            applicant_income_result = batch.validate(
+                gx.expectations.ExpectColumnValuesToBeBetween(
+                    column="ApplicantIncome", min_value=0, mostly=1.0
+                )
+            )
+            # Update valid_rows_mask based on this validation
+            if not applicant_income_result.success and 'unexpected_index_list' in applicant_income_result.result:
+                for idx in applicant_income_result.result['unexpected_index_list']:
+                    valid_rows_mask.iloc[idx] = False
+            
+            # Calculate valid_rate for ApplicantIncome
+            unexpected_count = len(applicant_income_result.result.get('unexpected_index_list', []))
+            total_count = applicant_income_result.result.get('element_count', len(df))
+            valid_rate = (total_count - unexpected_count) / total_count if total_count > 0 else 0
+            
+            validation_results['ApplicantIncome'] = {
+                'invalid_count': unexpected_count,
+                'valid_rate': valid_rate,
+                'error': str(applicant_income_result.exception_info) if not applicant_income_result.success else None
+            }
+            
+            # LoanAmount should be non-negative and not null
+            loan_amount_result = batch.validate(
+                gx.expectations.ExpectColumnValuesToBeBetween(
+                    column="LoanAmount", min_value=0, mostly=1.0
+                )
+            )
+            # Update valid_rows_mask based on this validation
+            if not loan_amount_result.success and 'unexpected_index_list' in loan_amount_result.result:
+                for idx in loan_amount_result.result['unexpected_index_list']:
+                    valid_rows_mask.iloc[idx] = False
+            
+            # Calculate valid_rate for LoanAmount
+            unexpected_count = len(loan_amount_result.result.get('unexpected_index_list', []))
+            total_count = loan_amount_result.result.get('element_count', len(df))
+            valid_rate = (total_count - unexpected_count) / total_count if total_count > 0 else 0
+            
+            validation_results['LoanAmount'] = {
+                'invalid_count': unexpected_count,
+                'valid_rate': valid_rate,
+                'error': str(loan_amount_result.exception_info) if not loan_amount_result.success else None
+            }
+            
+            # Gender validation
+            gender_result = batch.validate(
+                gx.expectations.ExpectColumnValuesToBeInSet(
+                    column="Gender", value_set=["Male", "Female", "M", "F"], mostly=1.0
+                )
+            )
+            # Print validation details for debugging
+            logger.info(f"Gender validation result: {gender_result.success}")
+            logger.info(f"Gender unexpected values: {gender_result.result.get('unexpected_list', [])}")
+            logger.info(f"Gender unexpected count: {len(gender_result.result.get('unexpected_list', []))}")
+            
+            # Update valid_rows_mask based on this validation
+            if not gender_result.success and 'unexpected_index_list' in gender_result.result:
+                logger.info(f"Gender unexpected indices: {gender_result.result['unexpected_index_list']}")
+                for idx in gender_result.result['unexpected_index_list']:
+                    valid_rows_mask.iloc[idx] = False
+            elif not gender_result.success:
+                # If unexpected_index_list is not available, try to find the indices manually
+                for idx, value in enumerate(df['Gender']):
+                    if pd.isna(value) or value not in ["Male", "Female", "M", "F"]:
+                        logger.info(f"Manually found invalid Gender at index {idx}: {value}")
+                        valid_rows_mask.iloc[idx] = False
+            
+            # Additional explicit check for null Gender values
+            for idx, value in enumerate(df['Gender']):
+                if pd.isna(value):
+                    logger.info(f"Found null Gender at index {idx}")
+                    valid_rows_mask.iloc[idx] = False
+            
+            # Calculate valid_rate for Gender
+            unexpected_count = len(gender_result.result.get('unexpected_index_list', []))
+            total_count = gender_result.result.get('element_count', len(df))
+            valid_rate = (total_count - unexpected_count) / total_count if total_count > 0 else 0
+            
+            validation_results['Gender'] = {
+                'invalid_count': unexpected_count,
+                'valid_rate': valid_rate,
+                'error': str(gender_result.exception_info) if not gender_result.success else None
+            }
+            
+            # Married validation
+            married_result = batch.validate(
+                gx.expectations.ExpectColumnValuesToBeInSet(
+                    column="Married", value_set=["Y", "N", "Yes", "No"], mostly=1.0
+                )
+            )
+            # Update valid_rows_mask based on this validation
+            if not married_result.success and 'unexpected_index_list' in married_result.result:
+                for idx in married_result.result['unexpected_index_list']:
+                    valid_rows_mask.iloc[idx] = False
+            
+            # Calculate valid_rate for Married
+            unexpected_count = len(married_result.result.get('unexpected_index_list', []))
+            total_count = married_result.result.get('element_count', len(df))
+            valid_rate = (total_count - unexpected_count) / total_count if total_count > 0 else 0
+            
+            validation_results['Married'] = {
+                'invalid_count': unexpected_count,
+                'valid_rate': valid_rate,
+                'error': str(married_result.exception_info) if not married_result.success else None
+            }
+            
+            # Education validation
+            education_result = batch.validate(
+                gx.expectations.ExpectColumnValuesToBeInSet(
+                    column="Education", value_set=["Graduate", "Not Graduate"], mostly=1.0
+                )
+            )
+            # Print validation details for debugging
+            logger.info(f"Education validation result: {education_result.success}")
+            logger.info(f"Education unexpected values: {education_result.result.get('unexpected_list', [])}")
+            logger.info(f"Education unexpected count: {len(education_result.result.get('unexpected_list', []))}")
+            logger.info(f"Education result structure: {education_result.result.keys()}")
+            
+            # Update valid_rows_mask based on this validation
+            if not education_result.success and 'unexpected_index_list' in education_result.result:
+                logger.info(f"Education unexpected indices: {education_result.result['unexpected_index_list']}")
+                for idx in education_result.result['unexpected_index_list']:
+                    valid_rows_mask.iloc[idx] = False
+            
+            # Manual check for Education values regardless of expectation result
+            for idx, value in enumerate(df['Education']):
+                if str(value) not in ["Graduate", "Not Graduate"]:
+                    logger.info(f"Manually found invalid Education value at index {idx}: {value}")
+                    valid_rows_mask.iloc[idx] = False
+            
+            # Calculate valid_rate for Education
+            unexpected_count = len(education_result.result.get('unexpected_index_list', []))
+            total_count = education_result.result.get('element_count', len(df))
+            valid_rate = (total_count - unexpected_count) / total_count if total_count > 0 else 0
+            
+            validation_results['Education'] = {
+                'invalid_count': unexpected_count,
+                'valid_rate': valid_rate,
+                'error': str(education_result.exception_info) if not education_result.success else None
+            }
+            
+            # Property_Area validation
+            property_area_result = batch.validate(
+                gx.expectations.ExpectColumnValuesToBeInSet(
+                    column="Property_Area", value_set=["Urban", "Semiurban", "Rural"], mostly=1.0
+                )
+            )
+            # Update valid_rows_mask based on this validation
+            if not property_area_result.success and 'unexpected_index_list' in property_area_result.result:
+                for idx in property_area_result.result['unexpected_index_list']:
+                    valid_rows_mask.iloc[idx] = False
+            
+            # Calculate valid_rate for Property_Area
+            unexpected_count = len(property_area_result.result.get('unexpected_index_list', []))
+            total_count = property_area_result.result.get('element_count', len(df))
+            valid_rate = (total_count - unexpected_count) / total_count if total_count > 0 else 0
+            
+            validation_results['Property_Area'] = {
+                'invalid_count': unexpected_count,
+                'valid_rate': valid_rate,
+                'error': str(property_area_result.exception_info) if not property_area_result.success else None
+            }
+            
+            # Numeric fields check
+            numeric_fields = ['ApplicantIncome', 'CoapplicantIncome', 'LoanAmount', 'Loan_Amount_Term', 'Credit_History']
+            for field in numeric_fields:
+                if field in df.columns:
+                    numeric_result = batch.validate(
+                        gx.expectations.ExpectColumnValuesToBeOfType(
+                            column=field, type_="float64", mostly=1.0
+                        )
+                    )
+                    # Update valid_rows_mask based on this validation
+                    if not numeric_result.success and 'unexpected_index_list' in numeric_result.result:
+                        for idx in numeric_result.result['unexpected_index_list']:
+                            valid_rows_mask.iloc[idx] = False
                     
-                    validation_results[column] = {
-                        'invalid_count': (~column_mask).sum(),
-                        'valid_rate': float(column_mask.mean()),
-                        'error': None if column_mask.all() else 'Invalid values'
+                    # Calculate valid_rate for this numeric field
+                    unexpected_count = len(numeric_result.result.get('unexpected_index_list', []))
+                    total_count = numeric_result.result.get('element_count', len(df))
+                    valid_rate = (total_count - unexpected_count) / total_count if total_count > 0 else 0
+                    
+                    validation_results[field+'_type'] = {
+                        'invalid_count': unexpected_count,
+                        'valid_rate': valid_rate,
+                        'error': str(numeric_result.exception_info) if not numeric_result.success else None
                     }
             
             # Count the rows
@@ -330,7 +489,7 @@ def loan_data_ingestion():
 
     @task
     def send_alerts(validation_info: dict):
-        """Generate report and alert"""
+        """Generate report and alert and send to Microsoft Teams"""
         try:
             if validation_info['statistics']['invalid_rows'] > 0:
                 # Create a report with simpler structure
@@ -366,13 +525,71 @@ def loan_data_ingestion():
                 except Exception as e:
                     logger.error(f"Error saving report to {report_path}: {str(e)}")
                 
-                # In a real scenario, we'd send alert via Teams or other channels
-                # For now, we'll just log the alert
+                # Send alert to Microsoft Teams
                 criticality = validation_info['statistics']['criticality']
                 error_rate = validation_info['statistics']['error_rate']
-                logger.warning(f"ALERT: {criticality} data quality issues detected in {validation_info['file_name']}")
-                logger.warning(f"Error rate: {error_rate:.2%}, Report: {report_path}")
+                file_name = validation_info['file_name']
                 
+                # Get webhook URL from Airflow Variables
+                teams_webhook_url = get_teams_webhook_url()
+                
+                if teams_webhook_url:
+                    try:
+                        # Create Teams message card
+                        teams_message = {
+                            "@type": "MessageCard",
+                            "@context": "http://schema.org/extensions",
+                            "themeColor": "0076D7",
+                            "summary": f"Data Quality Alert: {criticality} issues in {file_name}",
+                            "sections": [{
+                                "activityTitle": f"🚨 Data Quality Alert: {criticality} issues detected",
+                                "activitySubtitle": f"File: {file_name} | Error Rate: {error_rate:.2%}",
+                                "facts": [
+                                    {"name": "Total Rows", "value": validation_info['statistics']['total_rows']},
+                                    {"name": "Valid Rows", "value": validation_info['statistics']['valid_rows']},
+                                    {"name": "Invalid Rows", "value": validation_info['statistics']['invalid_rows']},
+                                    {"name": "Criticality", "value": criticality},
+                                    {"name": "Timestamp", "value": datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+                                ],
+                                "markdown": True
+                            }]
+                        }
+                        
+                        # Add problem fields section if there are issues
+                        problem_fields = []
+                        for column, result in validation_info['validation_results'].items():
+                            if result['invalid_count'] > 0:
+                                problem_fields.append({
+                                    "name": column, 
+                                    "value": f"Invalid: {result['invalid_count']} | Valid Rate: {result['valid_rate']:.2%}"
+                                })
+                        
+                        if problem_fields:
+                            teams_message["sections"].append({
+                                "title": "Problem Fields",
+                                "facts": problem_fields[:10],  # Limit to top 10 issues
+                                "markdown": True
+                            })
+                        
+                        # Post to Teams
+                        response = requests.post(
+                            teams_webhook_url,
+                            json=teams_message,
+                            headers={"Content-Type": "application/json"}
+                        )
+                        
+                        if response.status_code == 200:
+                            logger.info(f"Successfully sent Teams alert for {file_name}")
+                        else:
+                            logger.error(f"Failed to send Teams alert. Status code: {response.status_code}, Response: {response.text}")
+                    
+                    except Exception as e:
+                        logger.error(f"Error sending Teams alert: {str(e)}")
+                else:
+                    logger.warning("Teams webhook URL not configured. Skipping Teams alert.")
+                    logger.warning(f"ALERT: {criticality} data quality issues detected in {file_name}")
+                    logger.warning(f"Error rate: {error_rate:.2%}, Report: {report_path}")
+            
             return validation_info
         except Exception as e:
             logger.error(f"Error in send_alerts: {str(e)}")
@@ -386,4 +603,4 @@ def loan_data_ingestion():
     send_alerts(stats_info)
     split_and_save_data(stats_info)
 
-loan_data_ingestion_dag = loan_data_ingestion() 
+loan_data_ingestion_dag = loan_data_ingestion()
