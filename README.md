@@ -181,3 +181,49 @@ To use the UI:
 - `good_data/`: Valid data after quality checks
 - `bad_data/`: Invalid data after quality checks
 - `reports/`: Data quality reports and statistics
+
+## Microsoft Teams Alerting (Airflow Integration)
+
+The Airflow data ingestion DAG can send data quality alerts directly to a Microsoft Teams channel using an incoming webhook. This helps you stay informed about data quality issues in real time.
+
+### Setup Steps
+
+1. **Create a Teams Incoming Webhook:**
+   - In Microsoft Teams, go to the channel where you want to receive alerts.
+   - Click the “...” next to the channel name > “Connectors” > “Incoming Webhook”.
+   - Name your webhook (e.g., “Airflow Data Quality Alerts”) and copy the generated URL.
+
+2. **Set the Webhook URL in Airflow:**
+   - Open the Airflow web UI (http://localhost:8080).
+   - Go to “Admin” > “Variables”.
+   - Add a new variable:
+     - **Key:** `teams_webhook_url`
+     - **Value:** *(paste your Teams webhook URL here)*
+
+**Result:**
+Whenever the data ingestion DAG detects data quality issues, a message will be sent to your Teams channel automatically.
+
+## Grafana Setup and Login (with Docker)
+
+Grafana is a powerful tool for visualizing and monitoring your database or Airflow metrics. You can run Grafana easily using Docker.
+
+### 1. Start Grafana with Docker
+```bash
+docker run -d -p 3000:3000 --name=grafana grafana/grafana
+```
+- This will start Grafana and make it accessible at [http://localhost:3000](http://localhost:3000).
+
+### 2. Login to Grafana
+- Open your browser and go to [http://localhost:3000](http://localhost:3000).
+- Default credentials:
+  - **Username:** `admin`
+  - **Password:** `admin`
+- You'll be prompted to change the password on first login.
+
+### 3. Add a Data Source
+- Click "Configuration" (gear icon) > "Data Sources" > "Add data source".
+- Choose your database type (e.g., PostgreSQL).
+- Enter your database connection details (host, port, database, user, password).
+
+### 4. Import or Create Dashboards
+- You can create your own dashboards or import community dashboards for PostgreSQL or Airflow.
